@@ -90,7 +90,19 @@ export const LikedDocumentsModal: React.FC<LikedDocumentsModalProps> = ({
         category: doc.category,
       });
     } else if (action === 'printed') {
-      window.print();
+      try {
+        window.print();
+      } catch {
+        void downloadTrackedDocument({
+          docId: doc.documentId,
+          docName: doc.documentName,
+          fileType: doc.fileType,
+          dataUrl: resolvedUrl,
+          complaintId: doc.complaintId,
+          complaintTitle: doc.complaintTitle,
+          category: doc.category,
+        });
+      }
     }
   };
 

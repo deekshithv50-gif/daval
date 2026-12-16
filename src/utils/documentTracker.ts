@@ -4,6 +4,7 @@ import waterPipeLeakImg from '../assets/images/water_pipe_leak_1797269909822.jpg
 import brokenStreetlightImg from '../assets/images/broken_streetlight_1797269910451.jpg';
 import dryFarmFieldImg from '../assets/images/dry_farm_field_1797269910422.jpg';
 import mobilityAidRampImg from '../assets/images/mobility_aid_ramp_1797269911559.jpg';
+import { buildAttachmentDocumentPdfBlob, triggerBlobDownload } from './pdfGenerator';
 
 const STORAGE_KEY = 'gp_tracked_documents_records';
 
@@ -69,40 +70,7 @@ export function hydrateComplaintsDocuments(complaints: Complaint[]): Complaint[]
   });
 }
 
-// Build a genuine valid single-page PDF blob so downloaded .pdf records open cleanly in PDF viewers
-function createValidPdfBlob(lines: string[]): Blob {
-  const escapePdfText = (txt: string) =>
-    txt.replace(/[^\x20-\x7E]/g, ' ').replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
 
-  const textOps = lines
-    .slice(0, 18)
-    .map((line, i) => `BT /F1 ${i === 0 ? 14 : 10} Tf 50 ${740 - i * 24} Td (${escapePdfText(line)}) Tj ET`)
-    .join('\n');
-
-  const streamContent = `${textOps}\n`;
-  const objs = [
-    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
-    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
-    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n',
-    `4 0 obj\n<< /Length ${streamContent.length} >>\nstream\n${streamContent}endstream\nendobj\n`,
-    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
-  ];
-
-  let pdf = '%PDF-1.4\n';
-  const offsets: number[] = [0];
-  for (const obj of objs) {
-    offsets.push(pdf.length);
-    pdf += obj;
-  }
-  const xrefStart = pdf.length;
-  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
-  for (let i = 1; i <= objs.length; i++) {
-    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
-  }
-  pdf += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF`;
-
-  return new Blob([pdf], { type: 'application/pdf' });
-}
 
 // Canvas fallback ONLY if an image file has no URL, guaranteeing a valid openable JPEG rather than broken text bytes
 async function createFallbackImageBlob(docName: string, complaintId: string, title: string): Promise<Blob> {
@@ -136,12 +104,12 @@ async function createFallbackImageBlob(docName: string, complaintId: string, tit
       if (blob) return blob;
     }
   }
-  return createValidPdfBlob([
-    'Karnataka Gram Panchayat Evidence Record',
-    `Document: ${docName}`,
-    `Complaint: ${complaintId}`,
-    title,
-  ]);
+  return buildAttachmentDocumentPdfBlob({
+    docName,
+    complaintId,
+    complaintTitle: title,
+    category: 'Evidence Record',
+  });
 }
 
 export interface DownloadDocumentParams {
@@ -179,14 +147,12 @@ export async function downloadTrackedDocument(params: DownloadDocumentParams): P
     if (isImage) {
       downloadBlob = await createFallbackImageBlob(docName, complaintId, complaintTitle);
     } else if (isPdf) {
-      downloadBlob = createValidPdfBlob([
-        'Karnataka Gram Panchayat - Official Grievance Record',
-        `Document Name: ${docName}`,
-        `Complaint Reference: ${complaintId}`,
-        `Category: ${category}`,
-        `Subject: ${complaintTitle}`,
-        `Generated At: ${new Date().toISOString()}`,
-      ]);
+      downloadBlob = buildAttachmentDocumentPdfBlob({
+        docName,
+        complaintId,
+        complaintTitle,
+        category,
+      });
     } else {
       downloadBlob = new Blob(
         [
@@ -197,14 +163,7 @@ export async function downloadTrackedDocument(params: DownloadDocumentParams): P
     }
   }
 
-  const objectUrl = URL.createObjectURL(downloadBlob);
-  const a = document.createElement('a');
-  a.href = objectUrl;
-  a.download = docName;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  triggerBlobDownload(downloadBlob, docName);
 }
 
 // Initial seed records for realistic demonstration

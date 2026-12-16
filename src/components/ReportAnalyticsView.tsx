@@ -34,6 +34,7 @@ import {
 import { COMPLAINT_CATEGORIES } from '../data/panchayatData';
 import { useLanguage } from '../context/LanguageContext';
 import { KarnatakaEmblem } from '../utils/karnatakaEmblem';
+import { buildStructuredPdfBlob, PdfBlock, triggerBlobDownload } from '../utils/pdfGenerator';
 
 interface ReportAnalyticsViewProps {
   complaints: Complaint[];
@@ -363,9 +364,119 @@ export const ReportAnalyticsView: React.FC<ReportAnalyticsViewProps> = ({
     setTimeout(() => setIsCopied(false), 2500);
   };
 
-  // Print Report Handler
+  // Download Rich Official Analytics Report PDF directly (never fails in sandboxed iframes)
+  const handleDownloadPdf = () => {
+    const timestamp = new Date().toISOString().slice(0, 10);
+    const periodLabel =
+      timeFrame === 'all'
+        ? 'All Time Cumulative'
+        : timeFrame === 'current_month'
+        ? 'Current Month'
+        : timeFrame === 'last_30_days'
+        ? 'Last 30 Days'
+        : timeFrame === 'last_quarter'
+        ? 'Last 90 Days'
+        : 'FY 2026-27';
+
+    const reportLabelMap: Record<ReportType, string> = {
+      gram_sabha: 'Gram Sabha Audit & Governance Report',
+      department_sla: 'Department SLA & Turnaround Report',
+      village_audit: 'Constituent Village Distribution Audit',
+      complaints_ledger: 'Complete Public Grievance Ledger',
+    };
+
+    const blocks: PdfBlock[] = [
+      { type: 'section', title: '1. Gram Panchayat Jurisdiction & Report Profile' },
+      { type: 'kv', label: 'Gram Panchayat', value: `${panchayat.nameEn} (${panchayat.id.toUpperCase()})` },
+      { type: 'kv', label: 'Taluk / District', value: `${panchayat.talukEn}, ${panchayat.districtEn}, Karnataka` },
+      { type: 'kv', label: 'Administrative Term', value: `${panchayat.currentTerm} | Helpline: ${panchayat.helplineNumber}` },
+      { type: 'kv', label: 'PDO Officer', value: `${panchayat.pdoName} (Mob: +91 ${panchayat.pdoPhone})` },
+      { type: 'kv', label: 'Report Section', value: reportLabelMap[reportType] },
+      { type: 'kv', label: 'Reporting Period', value: `${periodLabel} | Generated: ${new Date().toLocaleString('en-IN')}` },
+      { type: 'spacer', height: 6 },
+
+      { type: 'section', title: '2. Executive Grievance KPI Summary' },
+      {
+        type: 'box',
+        title: 'Key Governance Metrics',
+        lines: [
+          `Total Grievances Logged: ${metrics.total} | Resolved & Closed: ${metrics.resolved} (${metrics.resolutionRate}%)`,
+          `Active In-Progress: ${metrics.inProgress} (Submitted: ${metrics.submitted}, Review: ${metrics.underReview}, Inspection: ${metrics.siteInspection}, Action Initiated: ${metrics.actionInitiated})`,
+          `SLA Compliance Rate: ${metrics.slaComplianceRate}% (Within SLA: ${metrics.withinSla}, Overdue/Breached: ${metrics.breachedSla})`,
+          `Average Resolution Turnaround: ${metrics.avgResolutionDays} Days | Urgent Priority: ${metrics.urgentCount} | High Priority: ${metrics.highCount}`,
+          `Supporting Evidence Documents Attached: ${metrics.totalDocumentsAttached} across ${metrics.complaintsWithDocs} grievances (${metrics.documentAttachmentRate}%)`,
+        ],
+      },
+
+      { type: 'section', title: '3. Department / Category SLA Breakdown' },
+    ];
+
+    categoryStats.forEach((item) => {
+      blocks.push({
+        type: 'bullet',
+        text: `${item.category.nameEn} (SLA ${item.slaDays}d): ${item.total} total | ${item.resolved} resolved (${item.resolutionRate}%) | ${item.inProgress} pending | ${item.withDocs} with evidence`,
+      });
+    });
+
+    blocks.push({ type: 'spacer', height: 6 });
+    blocks.push({ type: 'section', title: '4. Constituent Village-Wise Grievance Audit' });
+    villageStats.forEach((v) => {
+      blocks.push({
+        type: 'bullet',
+        text: `${v.village.nameEn} (Pop. ${v.population}, ${v.wardsCount} Wards): ${v.total} grievances | ${v.resolved} resolved (${v.resolutionRate}%) | ${v.inProgress} active`,
+      });
+    });
+
+    blocks.push({ type: 'spacer', height: 6 });
+    blocks.push({
+      type: 'section',
+      title: `5. Grievance Case Ledger (${filteredComplaints.length} Records)`,
+    });
+
+    if (filteredComplaints.length === 0) {
+      blocks.push({ type: 'paragraph', text: 'No grievances match the currently selected filters.' });
+    } else {
+      filteredComplaints.forEach((c, idx) => {
+        const catMeta = COMPLAINT_CATEGORIES.find((cat) => cat.id === c.category);
+        const notes = c.resolutionRemarks || c.statusNotes || 'Pending PDO review and field directive.';
+        blocks.push({
+          type: 'box',
+          title: `${idx + 1}. [${c.id}] ${c.title}`,
+          lines: [
+            `Category: ${catMeta?.nameEn || c.category} | Priority: ${c.priority.toUpperCase()} | Status: ${c.status.replace(/_/g, ' ').toUpperCase()}`,
+            `Location: ${c.village} (${c.specificLocality || 'General'}${c.wardNumber ? `, Ward ${c.wardNumber}` : ''}) | Citizen Token: ${c.citizenMaskedId}`,
+            `Lodged: ${c.submittedAt} | Updated: ${c.updatedAt} | Evidence Files: ${c.documents?.length || 0}`,
+            `Narrative: ${c.description}`,
+            `Official Action: ${notes}${c.actionTakenBy ? ` (By ${c.actionTakenBy})` : ''}`,
+          ],
+        });
+      });
+    }
+
+    blocks.push({ type: 'section', title: '6. Official Legal Attestation & Privacy Certification' });
+    blocks.push({
+      type: 'paragraph',
+      text: 'This report is generated by the Karnataka Gram Panchayat Janahita Redressal Engine under the Karnataka Gram Swaraj & Panchayat Raj Act, 1993. Citizen mobile numbers and personal names are strictly anonymized (100% Whistleblower Privacy Certified).',
+    });
+
+    const pdfBlob = buildStructuredPdfBlob({
+      title: `${panchayat.nameEn.toUpperCase()} - OFFICIAL GRIEVANCE REPORT`,
+      subtitle: `Govt. of Karnataka (RDPR) | ${panchayat.talukEn}, ${panchayat.districtEn} | Term ${panchayat.currentTerm}`,
+      footerLeft: `GramaSeva Official PDF | ${panchayat.nameEn} | Ref: ${timestamp}`,
+      blocks,
+    });
+
+    const filename = `GramaSeva_${panchayat.nameEn.replace(/\s+/g, '_')}_Report_${timestamp}.pdf`;
+    triggerBlobDownload(pdfBlob, filename);
+  };
+
+  // Print Report Handler with safe PDF download fallback if iframe blocks window.print()
   const handlePrint = () => {
-    window.print();
+    try {
+      window.print();
+    } catch {
+      handleDownloadPdf();
+    }
   };
 
   return (
@@ -422,13 +533,23 @@ export const ReportAnalyticsView: React.FC<ReportAnalyticsViewProps> = ({
             </button>
 
             <button
+              onClick={handleDownloadPdf}
+              type="button"
+              className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+              title={t('ಅಧಿಕೃತ ಪಿಡಿಎಫ್ ವರದಿ ಡೌನ್‌ಲೋಡ್ ಮಾಡಿ', 'Download Official PDF Report')}
+            >
+              <Download className="w-4 h-4 text-emerald-100" />
+              <span>{t('PDF ವರದಿ ಡೌನ್‌ಲೋಡ್', 'Download PDF')}</span>
+            </button>
+
+            <button
               onClick={handlePrint}
               type="button"
-              className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+              className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer shadow-xs"
               title={t('ಅಧಿಕೃತ ಪಿಡಿಎಫ್ ಮುದ್ರಿಸಿ', 'Print Official Report')}
             >
               <Printer className="w-4 h-4 text-slate-300" />
-              <span>{t('ಅಧಿಕೃತ ವರದಿ ಮುದ್ರಿಸಿ (PDF)', 'Print / Save PDF')}</span>
+              <span>{t('ಮುದ್ರಿಸಿ (Print)', 'Print')}</span>
             </button>
           </div>
         </div>
