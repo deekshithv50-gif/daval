@@ -1,0 +1,188 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.phone_number != null
+      );
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'deekshithv50@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Entity Validators
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'authProvider', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'role', 'authProvider', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.role in ['citizen', 'official_pdo'] &&
+        data.authProvider in ['google', 'phone_otp'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'lastLoginAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'phoneNumber', 'lastLoginAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 150)) &&
+        (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 20)) &&
+        data.lastLoginAt is timestamp;
+    }
+
+    function isValidComplaint(data) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'category', 'title', 'description',
+          'village', 'specificLocality', 'citizenMaskedId', 'status',
+          'priority', 'panchayatId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'category', 'title', 'description',
+          'village', 'specificLocality', 'wardNumber', 'citizenMaskedId',
+          'status', 'statusNotes', 'actionTakenBy', 'priority',
+          'panchayatId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.category is string && data.category.size() >= 2 && data.category.size() <= 64 &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 150 &&
+        data.description is string && data.description.size() >= 5 && data.description.size() <= 1000 &&
+        data.village is string && data.village.size() >= 1 && data.village.size() <= 120 &&
+        data.specificLocality is string && data.specificLocality.size() <= 200 &&
+        (!('wardNumber' in data) || (data.wardNumber is string && data.wardNumber.size() <= 10)) &&
+        data.citizenMaskedId is string && data.citizenMaskedId.size() >= 5 && data.citizenMaskedId.size() <= 40 &&
+        data.status in ['submitted', 'under_review', 'site_inspection', 'action_initiated', 'resolved', 'rejected'] &&
+        (!('statusNotes' in data) || (data.statusNotes is string && data.statusNotes.size() <= 500)) &&
+        (!('actionTakenBy' in data) || (data.actionTakenBy is string && data.actionTakenBy.size() <= 100)) &&
+        data.priority in ['normal', 'high', 'urgent'] &&
+        data.panchayatId is string && data.panchayatId.size() >= 1 && data.panchayatId.size() <= 100 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Boot connectivity check document
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Admins collection (read/write restricted to verified admins)
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // User Profiles & Split Private PII
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        (incoming().role == 'citizen' || isAdmin()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'authProvider', 'updatedAt'])) ||
+          (
+            request.auth.uid == userId &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'authProvider', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(docId) && docId == 'info' && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          docId == 'info' &&
+          request.auth.uid == userId &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().uid == request.auth.uid &&
+          incoming().lastLoginAt == request.time;
+
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          docId == 'info' &&
+          request.auth.uid == userId &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().lastLoginAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phoneNumber', 'lastLoginAt']);
+
+        allow delete: if false;
+      }
+    }
+
+    // Anonymous Publicly Trackable Complaints
+    match /complaints/{complaintId} {
+      allow get: if isValidId(complaintId);
+      allow list: if existing().citizenMaskedId is string;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(complaintId) &&
+        isValidComplaint(incoming()) &&
+        incoming().id == complaintId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().status == 'submitted' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(complaintId) &&
+        isValidComplaint(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'statusNotes', 'actionTakenBy', 'updatedAt']);
+
+      allow delete: if false;
+    }
+  }
+}
