@@ -3,6 +3,8 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signInWithPhoneNumber,
   RecaptchaVerifier,
   ConfirmationResult,
@@ -209,17 +211,54 @@ export async function syncUserProfileToFirestore(
   }
 }
 
-// Real Google Sign-In via Firebase Popup
+// Real Google Sign-In via Firebase Popup (with standalone redirect fallback if browser blocks popups outside iframe)
 export async function signInWithGooglePopup(
   preferredRole: 'citizen' | 'official_pdo' = 'citizen'
 ): Promise<UserSession> {
-  const cred = await signInWithPopup(auth, googleProvider);
-  const session = mapFirebaseUserToSession(cred.user, preferredRole);
-  // Best-effort Firestore profile sync without blocking login UI if offline
-  syncUserProfileToFirestore(cred.user, session.role === 'official_pdo' ? 'official_pdo' : 'citizen').catch(
-    (err) => console.warn('[Firestore] Profile sync warning:', err)
-  );
-  return session;
+  try {
+    const cred = await signInWithPopup(auth, googleProvider);
+    const session = mapFirebaseUserToSession(cred.user, preferredRole);
+    syncUserProfileToFirestore(cred.user, session.role === 'official_pdo' ? 'official_pdo' : 'citizen').catch(
+      (err) => console.warn('[Firestore] Profile sync warning:', err)
+    );
+    return session;
+  } catch (err: any) {
+    const isStandaloneTopWindow = typeof window !== 'undefined' && window.self === window.top;
+    if (err?.code === 'auth/popup-blocked' && isStandaloneTopWindow) {
+      try {
+        sessionStorage.setItem('gp_pending_google_role', preferredRole);
+      } catch {
+        // ignore storage errors
+      }
+      await signInWithRedirect(auth, googleProvider);
+    }
+    throw err;
+  }
+}
+
+export async function checkGoogleRedirectResult(): Promise<UserSession | null> {
+  try {
+    const result = await getRedirectResult(auth);
+    if (!result?.user) return null;
+    let preferredRole: 'citizen' | 'official_pdo' | undefined;
+    try {
+      const savedRole = sessionStorage.getItem('gp_pending_google_role');
+      if (savedRole === 'official_pdo' || savedRole === 'citizen') {
+        preferredRole = savedRole;
+      }
+      sessionStorage.removeItem('gp_pending_google_role');
+    } catch {
+      // ignore storage errors
+    }
+    const session = mapFirebaseUserToSession(result.user, preferredRole);
+    syncUserProfileToFirestore(result.user, session.role === 'official_pdo' ? 'official_pdo' : 'citizen').catch(
+      (err) => console.warn('[Firestore] Redirect profile sync warning:', err)
+    );
+    return session;
+  } catch (err) {
+    console.warn('[Firebase Auth] Redirect result check warning:', err);
+    return null;
+  }
 }
 
 // Manage invisible reCAPTCHA instance for real Mobile SMS OTP

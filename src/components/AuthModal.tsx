@@ -17,6 +17,8 @@ import {
   Loader2,
   Save,
   ExternalLink,
+  Copy,
+  Check,
 } from 'lucide-react';
 import type { ConfirmationResult } from 'firebase/auth';
 import { UserSession } from '../types';
@@ -75,6 +77,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [setupGuide, setSetupGuide] = useState<
     null | 'phone_disabled' | 'billing_required' | 'unauthorized_domain'
   >(null);
+  const [copiedDomain, setCopiedDomain] = useState(false);
   const [successNotice, setSuccessNotice] = useState('');
 
   // Countdown timer for OTP expiration
@@ -172,13 +175,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setErrorMsg(
           t(
             'ಬ್ರೌಸರ್ ಪಾಪ್-ಅಪ್ ಬ್ಲಾಕ್ ಆಗಿದೆ. ಅನುಮತಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.',
-            'Popup blocked by browser. Allow popups and try again.'
+            'Popup blocked by browser. Allow popups for this site and try again.'
           )
         );
       } else if (code === 'auth/unauthorized-domain') {
         setSetupGuide('unauthorized_domain');
       } else {
-        setErrorMsg(err?.message || t('Google ಲಾಗಿನ್ ವಿಫಲವಾಗಿದೆ.', 'Google sign-in failed.'));
+        setErrorMsg(
+          `${code ? `[${code}] ` : ''}${err?.message || t('Google ಲಾಗಿನ್ ವಿಫಲವಾಗಿದೆ.', 'Google sign-in failed.')}`
+        );
       }
     } finally {
       setIsGoogleLoading(false);
@@ -449,12 +454,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   {setupGuide === 'unauthorized_domain' && (
                     <>
                       <p className="font-bold">
-                        {t('ಡೊಮೇನ್ ಅನುಮತಿಸಿ', 'Authorize Domain in Firebase')}
+                        {t('ಡೊಮೇನ್ ಅನುಮತಿಸಿ (GitHub Pages)', 'Authorize This Domain in Firebase')}
                       </p>
                       <p className="text-amber-900/90 dark:text-amber-200/90">
                         {t(
-                          `Authentication → Settings → Authorized domains ನಲ್ಲಿ "${currentHost}" ಸೇರಿಸಿ.`,
-                          `Add "${currentHost}" under Authentication → Settings → Authorized domains.`
+                          `Firebase Console → Authentication → Settings → Authorized domains ನಲ್ಲಿ "${currentHost}" ಸೇರಿಸಿ ನಂತರ ಮರುಪ್ರಯತ್ನಿಸಿ.`,
+                          `Add "${currentHost}" under Firebase Authentication → Settings → Authorized domains, then click Continue with Google again.`
                         )}
                       </p>
                     </>
@@ -463,6 +468,29 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                {setupGuide === 'unauthorized_domain' && currentHost && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(currentHost);
+                      setCopiedDomain(true);
+                      setTimeout(() => setCopiedDomain(false), 2000);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-slate-800 dark:text-white font-bold text-[11px] hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer transition"
+                  >
+                    {copiedDomain ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-600" />
+                        <span>{t('ಕಾಪಿ ಆಯಿತು!', 'Copied!')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>{t(`ಕಾಪಿ: ${currentHost}`, `Copy: ${currentHost}`)}</span>
+                      </>
+                    )}
+                  </button>
+                )}
                 <a
                   href={
                     setupGuide === 'unauthorized_domain'

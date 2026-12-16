@@ -23,6 +23,7 @@ import {
   mapFirebaseUserToSession,
   saveComplaintToFirestore,
   signOutFirebase,
+  checkGoogleRedirectResult,
 } from './firebase';
 import { useLanguage } from './context/LanguageContext';
 import { useTheme } from './context/ThemeContext';
@@ -196,8 +197,13 @@ export default function App() {
     }
   }, [dashboardPosition, isSidebarCollapsed]);
 
-  // Restore and persist Firebase Auth web login across reloads
+  // Restore and persist Firebase Auth web login across reloads & redirect logins
   useEffect(() => {
+    checkGoogleRedirectResult().then((redirectSession) => {
+      if (redirectSession) {
+        setUser(redirectSession);
+      }
+    });
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
       if (fbUser) {
         setUser((prev) => {
