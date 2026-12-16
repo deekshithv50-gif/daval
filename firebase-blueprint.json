@@ -21,7 +21,7 @@
         },
         "authProvider": {
           "type": "string",
-          "enum": ["google", "phone_otp"]
+          "enum": ["google", "phone_otp", "email"]
         },
         "createdAt": {
           "type": "string",

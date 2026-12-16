@@ -167,7 +167,7 @@ export interface UserSession {
   verifiedAt?: string;
   email?: string;
   avatarUrl?: string;
-  authProvider?: 'phone_otp' | 'google' | 'pdo_portal';
+  authProvider?: 'phone_otp' | 'google' | 'email' | 'pdo_portal';
 }
 
 export interface OfficeStatusResult {

@@ -68,6 +68,8 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                 </span>
               ) : user.role === 'official_pdo' ? (
                 <ShieldCheck className="w-4 h-4 text-amber-300" />
+              ) : user.authProvider === 'email' ? (
+                <Mail className="w-4 h-4 text-emerald-300" />
               ) : (
                 <User className="w-4 h-4 text-emerald-300" />
               )}
@@ -80,6 +82,8 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                 <span className="text-[9px] bg-emerald-500/30 text-emerald-200 border border-emerald-400/40 px-1.5 py-0.2 rounded font-bold whitespace-nowrap shrink-0">
                   {user.authProvider === 'google'
                     ? 'Google'
+                    : user.authProvider === 'email'
+                    ? 'Email'
                     : user.role === 'official_pdo'
                     ? 'PDO'
                     : 'Mobile'}

@@ -10,6 +10,7 @@ import {
   MapPin,
   Moon,
   Sun,
+  Mail,
 } from 'lucide-react';
 import { KarnatakaEmblem } from '../utils/karnatakaEmblem';
 import { GramPanchayatInfo, UserSession, OfficeStatusResult } from '../types';
@@ -224,6 +225,8 @@ export const Header: React.FC<HeaderProps> = ({
                       </span>
                     ) : user.role === 'official_pdo' ? (
                       <ShieldCheck className="w-4 h-4 text-amber-300" />
+                    ) : user.authProvider === 'email' ? (
+                      <Mail className="w-4 h-4 text-emerald-200" />
                     ) : (
                       <User className="w-4 h-4 text-emerald-200" />
                     )}

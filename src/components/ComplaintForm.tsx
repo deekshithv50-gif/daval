@@ -30,6 +30,7 @@ import {
   Copy,
   Check,
   User,
+  Mail,
 } from 'lucide-react';
 import {
   ComplaintCategory,
@@ -424,6 +425,8 @@ ${currentDesc}
                       </span>
                     ) : user.role === 'official_pdo' ? (
                       <ShieldCheck className="w-5 h-5 text-amber-300" />
+                    ) : user.authProvider === 'email' ? (
+                      <Mail className="w-5 h-5 text-emerald-100" />
                     ) : (
                       <User className="w-5 h-5 text-emerald-100" />
                     )}
@@ -436,6 +439,8 @@ ${currentDesc}
                       <span className="text-[10px] bg-emerald-600 text-white font-bold px-2 py-0.2 rounded-full">
                         {user.authProvider === 'google'
                           ? 'Google Verified'
+                          : user.authProvider === 'email'
+                          ? 'Email Account'
                           : user.role === 'official_pdo'
                           ? 'PDO Civil Desk'
                           : 'Mobile Verified'}

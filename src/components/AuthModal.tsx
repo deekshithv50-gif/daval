@@ -5,6 +5,10 @@ import {
   Phone,
   ShieldCheck,
   User,
+  Mail,
+  Lock,
+  Eye,
+  EyeOff,
   AlertCircle,
   CheckCircle2,
   Clock,
@@ -26,6 +30,9 @@ import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import {
   signInWithGooglePopup,
+  signInWithEmailAccount,
+  registerWithEmailAccount,
+  resetEmailAccountPassword,
   sendRealMobileSmsOtp,
   confirmMobileSmsOtp,
   clearRecaptchaVerifier,
@@ -39,7 +46,8 @@ interface AuthModalProps {
   initialMode?: 'citizen' | 'official_pdo';
 }
 
-interface SavedMobilePrefs {
+interface SavedLoginPrefs {
+  email?: string;
   phoneNumber: string;
   userId: string;
   isPdoMode: boolean;
@@ -59,7 +67,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const { isDark, setTheme } = useTheme();
 
   const [step, setStep] = useState<'entry' | 'otp'>('entry');
+  const [authMethodTab, setAuthMethodTab] = useState<'email' | 'phone'>('email');
+  const [emailMode, setEmailMode] = useState<'signin' | 'register'>('signin');
   const [isPdoMode, setIsPdoMode] = useState(initialMode === 'official_pdo');
+
+  // Email / Password fields
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [fullNameInput, setFullNameInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  // Mobile SMS OTP fields
   const [phoneNumber, setPhoneNumber] = useState('');
   const [userId, setUserId] = useState('');
   const [otpValue, setOtpValue] = useState('');
@@ -70,12 +88,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [isOtpExpired, setIsOtpExpired] = useState<boolean>(false);
 
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [isEmailSubmitting, setIsEmailSubmitting] = useState(false);
+  const [isSendingReset, setIsSendingReset] = useState(false);
   const [isSendingOtp, setIsSendingOtp] = useState(false);
   const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
 
   const [errorMsg, setErrorMsg] = useState('');
   const [setupGuide, setSetupGuide] = useState<
-    null | 'phone_disabled' | 'billing_required' | 'unauthorized_domain'
+    | null
+    | 'email_disabled'
+    | 'google_disabled'
+    | 'phone_disabled'
+    | 'billing_required'
+    | 'unauthorized_domain'
   >(null);
   const [copiedDomain, setCopiedDomain] = useState(false);
   const [successNotice, setSuccessNotice] = useState('');
@@ -95,7 +120,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     return () => clearInterval(timer);
   }, [step, otpTimeRemaining]);
 
-  // Reset modal state and restore saved mobile preferences when opened
+  // Reset modal state and restore saved login preferences when opened
   useEffect(() => {
     if (!isOpen) {
       clearRecaptchaVerifier();
@@ -103,12 +128,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
 
     setStep('entry');
+    setPasswordInput('');
+    setShowPassword(false);
     setOtpValue('');
     setConfirmationResult(null);
     setErrorMsg('');
     setSetupGuide(null);
     setSuccessNotice('');
     setIsGoogleLoading(false);
+    setIsEmailSubmitting(false);
+    setIsSendingReset(false);
     setIsSendingOtp(false);
     setIsVerifyingOtp(false);
     setOtpTimeRemaining(OTP_EXPIRATION_SECONDS);
@@ -117,8 +146,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       const stored = localStorage.getItem(SAVED_CREDENTIALS_KEY);
       if (stored) {
-        const creds: SavedMobilePrefs = JSON.parse(stored);
+        const creds: SavedLoginPrefs = JSON.parse(stored);
         if (creds.rememberMe) {
+          setEmailInput(creds.email || '');
           setPhoneNumber(creds.phoneNumber || '');
           setUserId(creds.userId || '');
           setRememberMe(true);
@@ -133,6 +163,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
 
     setIsPdoMode(initialMode === 'official_pdo');
+    setEmailInput('');
     setPhoneNumber('');
     setUserId('');
   }, [isOpen, initialMode]);
@@ -147,7 +178,27 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     return `${m}:${s}`;
   };
 
-  // Real Google Login via Firebase Auth Popup (saved persistently in browser)
+  const persistLoginPreferences = (session: UserSession, emailOverride?: string) => {
+    try {
+      if (rememberMe) {
+        const prefs: SavedLoginPrefs = {
+          email: (emailOverride ?? emailInput).trim(),
+          phoneNumber: phoneNumber.replace(/\D/g, ''),
+          userId: session.userId,
+          isPdoMode,
+          rememberMe: true,
+        };
+        localStorage.setItem(SAVED_CREDENTIALS_KEY, JSON.stringify(prefs));
+      } else {
+        localStorage.removeItem(SAVED_CREDENTIALS_KEY);
+      }
+      localStorage.setItem('gp_user_session', JSON.stringify(session));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  // Real Google Login via Firebase Auth Popup (with standalone redirect fallback)
   const handleGoogleSignIn = async () => {
     setErrorMsg('');
     setSetupGuide(null);
@@ -155,11 +206,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setIsGoogleLoading(true);
     try {
       const session = await signInWithGooglePopup(isPdoMode ? 'official_pdo' : 'citizen');
-      try {
-        localStorage.setItem('gp_user_session', JSON.stringify(session));
-      } catch {
-        // ignore storage errors
-      }
+      persistLoginPreferences(session, session.email || '');
       setSuccessNotice(
         t('Google ಮೂಲಕ ಲಾಗಿನ್ ಯಶಸ್ವಿ!', 'Signed in with Google!')
       );
@@ -169,17 +216,24 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       }, 250);
     } catch (err: any) {
       const code = err?.code || '';
-      if (code === 'auth/popup-closed-by-user') {
-        setErrorMsg(t('Google ಲಾಗಿನ್ ರದ್ದಾಗಿದೆ.', 'Google sign-in popup was closed.'));
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setErrorMsg(
+          t(
+            'Google ಲಾಗಿನ್ ವಿಂಡೋ ಮುಚ್ಚಲಾಗಿದೆ. ಕೆಳಗಿನ Email ಲಾಗಿನ್ ಸಹ ಬಳಸಬಹುದು.',
+            'Google sign-in popup was closed. You can also sign in with Email below.'
+          )
+        );
       } else if (code === 'auth/popup-blocked') {
         setErrorMsg(
           t(
-            'ಬ್ರೌಸರ್ ಪಾಪ್-ಅಪ್ ಬ್ಲಾಕ್ ಆಗಿದೆ. ಅನುಮತಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.',
-            'Popup blocked by browser. Allow popups for this site and try again.'
+            'ಬ್ರೌಸರ್ ಪಾಪ್-ಅಪ್ ಬ್ಲಾಕ್ ಆಗಿದೆ. ಅನುಮತಿಸಿ ಅಥವಾ ಕೆಳಗಿನ Email ಲಾಗಿನ್ ಬಳಸಿ.',
+            'Popup blocked by browser. Allow popups or sign in with Email below.'
           )
         );
       } else if (code === 'auth/unauthorized-domain') {
         setSetupGuide('unauthorized_domain');
+      } else if (code === 'auth/operation-not-allowed') {
+        setSetupGuide('google_disabled');
       } else {
         setErrorMsg(
           `${code ? `[${code}] ` : ''}${err?.message || t('Google ಲಾಗಿನ್ ವಿಫಲವಾಗಿದೆ.', 'Google sign-in failed.')}`
@@ -187,6 +241,161 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       }
     } finally {
       setIsGoogleLoading(false);
+    }
+  };
+
+  // Real Email & Password Login / Registration via Firebase Auth
+  const handleEmailAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setSetupGuide(null);
+    setSuccessNotice('');
+
+    const cleanEmail = emailInput.trim();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setErrorMsg(t('ಮಾನ್ಯವಾದ ಇಮೇಲ್ ವಿಳಾಸವನ್ನು ನಮೂದಿಸಿ.', 'Enter a valid email address.'));
+      return;
+    }
+
+    if (passwordInput.length < 6) {
+      setErrorMsg(
+        t(
+          'ಪಾಸ್‌ವರ್ಡ್ ಕನಿಷ್ಠ 6 ಅಕ್ಷರಗಳನ್ನು ಹೊಂದಿರಬೇಕು.',
+          'Password must be at least 6 characters.'
+        )
+      );
+      return;
+    }
+
+    setIsEmailSubmitting(true);
+    try {
+      const preferredRole = isPdoMode ? 'official_pdo' : 'citizen';
+      if (emailMode === 'signin') {
+        const { session, emailVerified } = await signInWithEmailAccount(
+          cleanEmail,
+          passwordInput,
+          preferredRole
+        );
+        persistLoginPreferences(session, cleanEmail);
+        setSuccessNotice(
+          emailVerified
+            ? t('ಇಮೇಲ್ ಮೂಲಕ ಲಾಗಿನ್ ಯಶಸ್ವಿ!', 'Signed in with Email!')
+            : t(
+                'ಲಾಗಿನ್ ಯಶಸ್ವಿ! ದಯವಿಟ್ಟು ನಿಮ್ಮ ಇಮೇಲ್ ಇನ್‌ಬಾಕ್ಸ್ ಪರಿಶೀಲಿಸಿ.',
+                'Signed in! Verify your email via the link sent to your inbox.'
+              )
+        );
+        setTimeout(() => {
+          onSuccess(session);
+          onClose();
+        }, 300);
+      } else {
+        const { session, verificationEmailSent } = await registerWithEmailAccount(
+          cleanEmail,
+          passwordInput,
+          fullNameInput.trim() || undefined,
+          preferredRole
+        );
+        persistLoginPreferences(session, cleanEmail);
+        setSuccessNotice(
+          verificationEmailSent
+            ? t(
+                'ಖಾತೆ ರಚಿಸಲಾಗಿದೆ! ಪರಿಶೀಲನಾ ಲಿಂಕ್ ನಿಮ್ಮ ಇಮೇಲ್‌ಗೆ ಕಳುಹಿಸಲಾಗಿದೆ.',
+                'Account created! Verification email sent to your inbox.'
+              )
+            : t('ಖಾತೆ ರಚಿಸಲಾಗಿದೆ ಮತ್ತು ಲಾಗಿನ್ ಆಗಿದೆ!', 'Account created & signed in!')
+        );
+        setTimeout(() => {
+          onSuccess(session);
+          onClose();
+        }, 450);
+      }
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/operation-not-allowed') {
+        setSetupGuide('email_disabled');
+      } else if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found'
+      ) {
+        setErrorMsg(
+          t(
+            'ಇಮೇಲ್ ಅಥವಾ ಪಾಸ್‌ವರ್ಡ್ ತಪ್ಪಾಗಿದೆ. ಹೊಸಬರಾಗಿದ್ದರೆ "ಹೊಸ ಖಾತೆ" ಆಯ್ಕೆಮಾಡಿ.',
+            'Incorrect email or password. New user? Switch to "Create Account".'
+          )
+        );
+      } else if (code === 'auth/email-already-in-use') {
+        setErrorMsg(
+          t(
+            'ಈ ಇಮೇಲ್ ಈಗಾಗಲೇ ನೋಂದಾಯಿಸಲಾಗಿದೆ. "ಲಾಗಿನ್" ಟ್ಯಾಬ್ ಮೂಲಕ ಪ್ರವೇಶಿಸಿ.',
+            'This email is already registered. Switch to "Sign In" above.'
+          )
+        );
+      } else if (code === 'auth/weak-password') {
+        setErrorMsg(
+          t('ಪಾಸ್‌ವರ್ಡ್ ಕನಿಷ್ಠ 6 ಅಕ್ಷರಗಳಾಗಿರಬೇಕು.', 'Password is too weak (min 6 characters).')
+        );
+      } else if (code === 'auth/invalid-email') {
+        setErrorMsg(t('ಅಮಾನ್ಯ ಇಮೇಲ್ ವಿಳಾಸ.', 'Invalid email address format.'));
+      } else if (code === 'auth/too-many-requests') {
+        setErrorMsg(
+          t(
+            'ಹಲವು ಬಾರಿ ಪ್ರಯತ್ನಿಸಲಾಗಿದೆ. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಪ್ರಯತ್ನಿಸಿ.',
+            'Too many failed attempts. Please wait a moment and try again.'
+          )
+        );
+      } else {
+        setErrorMsg(
+          `${code ? `[${code}] ` : ''}${err?.message || t('ಇಮೇಲ್ ಲಾಗಿನ್ ವಿಫಲವಾಗಿದೆ.', 'Email authentication failed.')}`
+        );
+      }
+    } finally {
+      setIsEmailSubmitting(false);
+    }
+  };
+
+  // Send Password Reset link to Email
+  const handleForgotPassword = async () => {
+    setErrorMsg('');
+    setSetupGuide(null);
+    setSuccessNotice('');
+
+    const cleanEmail = emailInput.trim();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setErrorMsg(
+        t(
+          'ಪಾಸ್‌ವರ್ಡ್ ಮರುಹೊಂದಿಸಲು ಮೊದಲು ನಿಮ್ಮ ಇಮೇಲ್ ನಮೂದಿಸಿ.',
+          'Enter your email address first to reset your password.'
+        )
+      );
+      return;
+    }
+
+    setIsSendingReset(true);
+    try {
+      await resetEmailAccountPassword(cleanEmail);
+      setSuccessNotice(
+        t(
+          `${cleanEmail} ಗೆ ಪಾಸ್‌ವರ್ಡ್ ಮರುಹೊಂದಿಸುವ ಲಿಂಕ್ ಕಳುಹಿಸಲಾಗಿದೆ.`,
+          `Password reset link sent to ${cleanEmail}. Check Inbox/Spam.`
+        )
+      );
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/operation-not-allowed') {
+        setSetupGuide('email_disabled');
+      } else if (code === 'auth/user-not-found') {
+        setErrorMsg(
+          t('ಈ ಇಮೇಲ್‌ನಲ್ಲಿ ಯಾವುದೇ ಖಾತೆ ಕಂಡುಬಂದಿಲ್ಲ.', 'No account found with this email.')
+        );
+      } else {
+        setErrorMsg(
+          err?.message || t('ಮರುಹೊಂದಿಸುವ ಇಮೇಲ್ ಕಳುಹಿಸಲು ವಿಫಲವಾಗಿದೆ.', 'Failed to send reset email.')
+        );
+      }
+    } finally {
+      setIsSendingReset(false);
     }
   };
 
@@ -234,8 +443,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       } else if (code === 'auth/captcha-check-failed' || code === 'auth/invalid-app-credential') {
         setErrorMsg(
           t(
-            'reCAPTCHA ಪರಿಶೀಲನೆ ವಿಫಲವಾಗಿದೆ. ಪುಟವನ್ನು ರಿಫ್ರೆಶ್ ಮಾಡಿ ಅಥವಾ Google ಲಾಗಿನ್ ಬಳಸಿ.',
-            'reCAPTCHA check failed. Try refreshing or use Google Sign-In above.'
+            'reCAPTCHA ಪರಿಶೀಲನೆ ವಿಫಲವಾಗಿದೆ. Email ಅಥವಾ Google ಲಾಗಿನ್ ಬಳಸಿ.',
+            'reCAPTCHA check failed. Use Email or Google Sign-In above.'
           )
         );
       } else if (code === 'auth/too-many-requests') {
@@ -285,24 +494,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         isPdoMode ? 'official_pdo' : 'citizen'
       );
 
-      // Save login details in web browser storage
-      try {
-        if (rememberMe) {
-          const prefs: SavedMobilePrefs = {
-            phoneNumber: phoneNumber.replace(/\D/g, ''),
-            userId: session.userId,
-            isPdoMode,
-            rememberMe: true,
-          };
-          localStorage.setItem(SAVED_CREDENTIALS_KEY, JSON.stringify(prefs));
-        } else {
-          localStorage.removeItem(SAVED_CREDENTIALS_KEY);
-        }
-        localStorage.setItem('gp_user_session', JSON.stringify(session));
-      } catch {
-        // ignore storage errors
-      }
-
+      persistLoginPreferences(session);
       onSuccess(session);
       onClose();
     } catch (err: any) {
@@ -349,7 +541,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   : t('ಪೋರ್ಟಲ್ ಲಾಗಿನ್', 'Portal Sign In')}
               </h3>
               <p className="text-[11px] text-emerald-200/90 whitespace-nowrap truncate">
-                {isBoth ? 'Google • SMS OTP' : t('Google ಅಥವಾ SMS OTP', 'Google or Mobile SMS OTP')}
+                {isBoth
+                  ? 'Google • Email • SMS OTP'
+                  : t('Google, Email ಅಥವಾ SMS OTP', 'Google, Email or Mobile SMS OTP')}
               </p>
             </div>
           </div>
@@ -413,12 +607,44 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
           )}
 
-          {/* Actionable Firebase Console Setup Notice (when Phone SMS / Domain needs 1-time toggle) */}
+          {/* Actionable Firebase Console Setup Notice */}
           {setupGuide && (
             <div className="p-2.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 rounded-xl space-y-2 text-[11px] text-amber-950 dark:text-amber-100">
               <div className="flex items-start gap-2 leading-snug">
                 <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                 <div className="space-y-1">
+                  {setupGuide === 'email_disabled' && (
+                    <>
+                      <p className="font-bold">
+                        {t(
+                          'Email/Password ಲಾಗಿನ್ ಸಕ್ರಿಯಗೊಳಿಸಿ (1-ಬಾರಿ ಸೆಟಪ್)',
+                          'Enable Email/Password in Firebase (1-time setup)'
+                        )}
+                      </p>
+                      <p className="text-amber-900/90 dark:text-amber-200/90">
+                        {t(
+                          'Firebase Console → Authentication → Sign-in method → Email/Password ಆನ್ ಮಾಡಿ ಉಳಿಸಿ.',
+                          'Open Sign-in method → Click Add new provider → Enable "Email/Password" → Save.'
+                        )}
+                      </p>
+                    </>
+                  )}
+                  {setupGuide === 'google_disabled' && (
+                    <>
+                      <p className="font-bold">
+                        {t(
+                          'Google ಲಾಗಿನ್ ಸಕ್ರಿಯಗೊಳಿಸಿ (1-ಬಾರಿ ಸೆಟಪ್)',
+                          'Enable Google Sign-In in Firebase'
+                        )}
+                      </p>
+                      <p className="text-amber-900/90 dark:text-amber-200/90">
+                        {t(
+                          'Firebase Console → Authentication → Sign-in method → Google ಆನ್ ಮಾಡಿ ಉಳಿಸಿ.',
+                          'Open Sign-in method → Enable "Google" → Save.'
+                        )}
+                      </p>
+                    </>
+                  )}
                   {setupGuide === 'phone_disabled' && (
                     <>
                       <p className="font-bold">
@@ -445,8 +671,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       </p>
                       <p className="text-amber-900/90 dark:text-amber-200/90">
                         {t(
-                          'Phone provider ನಲ್ಲಿ Test phone numbers ಸೇರಿಸಿ ಅಥವಾ SMS ಯೋಜನೆ ಸಕ್ರಿಯಗೊಳಿಸಿ.',
-                          'Add a test number under Phone Sign-in or enable SMS quota in Firebase.'
+                          'Phone provider ನಲ್ಲಿ Test phone numbers ಸೇರಿಸಿ ಅಥವಾ Email ಲಾಗಿನ್ ಬಳಸಿ.',
+                          'Add a test number under Phone Sign-in or use Email login below.'
                         )}
                       </p>
                     </>
@@ -454,12 +680,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   {setupGuide === 'unauthorized_domain' && (
                     <>
                       <p className="font-bold">
-                        {t('ಡೊಮೇನ್ ಅನುಮತಿಸಿ (GitHub Pages)', 'Authorize This Domain in Firebase')}
+                        {t('Google ಲಾಗಿನ್‌ಗೆ ಡೊಮೇನ್ ಅನುಮತಿಸಿ', 'Authorize This Domain for Google Login')}
                       </p>
                       <p className="text-amber-900/90 dark:text-amber-200/90">
                         {t(
-                          `Firebase Console → Authentication → Settings → Authorized domains ನಲ್ಲಿ "${currentHost}" ಸೇರಿಸಿ ನಂತರ ಮರುಪ್ರಯತ್ನಿಸಿ.`,
-                          `Add "${currentHost}" under Firebase Authentication → Settings → Authorized domains, then click Continue with Google again.`
+                          `Firebase Console → Authentication → Settings → Authorized domains ನಲ್ಲಿ "${currentHost}" ಸೇರಿಸಿ. ಅಥವಾ ಕೆಳಗಿನ Email ಲಾಗಿನ್ ಬಳಸಿ.`,
+                          `Add "${currentHost}" under Authentication → Settings → Authorized domains, then retry Google. Or use Email Account below.`
                         )}
                       </p>
                     </>
@@ -504,14 +730,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <span>{t('Firebase ತೆರೆಯಿರಿ', 'Open Firebase Console')}</span>
                   <ExternalLink className="w-3 h-3" />
                 </a>
-                {setupGuide !== 'unauthorized_domain' && (
+                {setupGuide !== 'email_disabled' && (
                   <button
                     type="button"
-                    onClick={handleGoogleSignIn}
-                    disabled={isGoogleLoading}
+                    onClick={() => {
+                      setSetupGuide(null);
+                      setAuthMethodTab('email');
+                    }}
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-slate-800 dark:text-white font-bold text-[11px] hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer transition"
                   >
-                    <span>{t('Google ಬಳಸಿ ಲಾಗಿನ್ ಆಗಿ', 'Use Google Instead')}</span>
+                    <Mail className="w-3 h-3 text-emerald-600" />
+                    <span>{t('Email ಲಾಗಿನ್ ಬಳಸಿ', 'Use Email Instead')}</span>
                   </button>
                 )}
               </div>
@@ -558,7 +787,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       ? 'ಲಾಗಿನ್... / Signing in...'
                       : t('ಲಾಗಿನ್ ಆಗುತ್ತಿದೆ...', 'Signing in...')
                     : isBoth
-                    ? 'Google ಲಾಗಿನ್ / Google'
+                    ? 'Google ಲಾಗಿನ್ / Continue with Google'
                     : t('Google ಮೂಲಕ ಲಾಗಿನ್ ಆಗಿ', 'Continue with Google')}
                 </span>
               </button>
@@ -567,90 +796,280 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <div className="flex items-center gap-2">
                 <div className="flex-1 h-px bg-slate-200 dark:bg-slate-700" />
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider whitespace-nowrap">
-                  {isBoth ? 'ಅಥವಾ / OR SMS OTP' : t('ಅಥವಾ SMS OTP', 'OR MOBILE SMS OTP')}
+                  {isBoth ? 'ಅಥವಾ / OR EMAIL / SMS' : t('ಅಥವಾ EMAIL / SMS OTP', 'OR EMAIL / SMS OTP')}
                 </span>
                 <div className="flex-1 h-px bg-slate-200 dark:bg-slate-700" />
               </div>
 
-              {/* Compact Mobile SMS OTP Form */}
-              <form onSubmit={handleSendMobileOtp} className="space-y-2.5">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    {isBoth
-                      ? 'ಮೊಬೈಲ್ ಸಂಖ್ಯೆ / Mobile Number (SMS OTP)'
-                      : t('ಮೊಬೈಲ್ ಸಂಖ್ಯೆ (SMS OTP)', 'Mobile Number (SMS OTP)')}{' '}
-                    *
-                  </label>
-                  <div className="relative">
-                    <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-500 dark:text-slate-400 font-semibold text-xs pointer-events-none">
-                      +91
-                    </span>
-                    <input
-                      type="tel"
-                      maxLength={10}
-                      value={phoneNumber}
-                      onChange={(e) => setPhoneNumber(e.target.value.replace(/\D/g, ''))}
-                      placeholder="98XXXXXXXX"
-                      className="w-full pl-11 pr-8 py-1.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-mono text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                      required
-                    />
-                    <Phone className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-2.5" />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    {isBoth
-                      ? 'ಬಳಕೆದಾರರ ಐಡಿ / User ID (Optional)'
-                      : t('ಬಳಕೆದಾರರ ಐಡಿ (ಐಚ್ಛಿಕ)', 'Display / User ID (Optional)')}
-                  </label>
-                  <div className="relative">
-                    <input
-                      type="text"
-                      value={userId}
-                      onChange={(e) => setUserId(e.target.value)}
-                      placeholder={isBoth ? 'e.g. citizen_nandi' : t('ಉದಾ: ramesh_nandi', 'e.g. citizen_nandi')}
-                      className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                    />
-                    <User className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
-                  </div>
-                </div>
-
-                <label className="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 cursor-pointer select-none">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <input
-                      type="checkbox"
-                      checked={rememberMe}
-                      onChange={(e) => setRememberMe(e.target.checked)}
-                      className="w-3.5 h-3.5 text-emerald-600 rounded border-slate-300 shrink-0"
-                    />
-                    <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 truncate">
-                      {isBoth
-                        ? 'ಲಾಗಿನ್ ಉಳಿಸಿ / Save login in web'
-                        : t('ವೆಬ್‌ನಲ್ಲಿ ಲಾಗಿನ್ ಉಳಿಸಿ', 'Keep login saved in web')}
-                    </span>
-                  </div>
-                  <Save className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                </label>
-
+              {/* Method Switcher: Email Account vs Mobile SMS OTP */}
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
                 <button
-                  type="submit"
-                  disabled={isSendingOtp}
-                  className="w-full bg-emerald-700 hover:bg-emerald-800 text-white py-2 px-3 rounded-xl font-bold text-xs whitespace-nowrap transition cursor-pointer flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-60"
+                  type="button"
+                  onClick={() => {
+                    setAuthMethodTab('email');
+                    setErrorMsg('');
+                    setSetupGuide(null);
+                  }}
+                  className={`py-1.5 px-2 rounded-lg font-bold text-[11px] inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer ${
+                    authMethodTab === 'email'
+                      ? 'bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-300 shadow-xs border border-slate-200 dark:border-slate-700'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
                 >
-                  {isSendingOtp ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                      <span>{isBoth ? 'ಕಳುಹಿಸಲಾಗುತ್ತಿದೆ... / Sending...' : t('SMS ಕಳುಹಿಸಲಾಗುತ್ತಿದೆ...', 'Sending SMS OTP...')}</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>{isBoth ? 'OTP ಕಳುಹಿಸಿ / Send OTP' : t('ಮೊಬೈಲ್‌ಗೆ OTP ಕಳುಹಿಸಿ', 'Send OTP to Mobile')}</span>
-                      <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-                    </>
-                  )}
+                  <Mail className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isBoth ? 'ಇಮೇಲ್ / Email' : t('ಇಮೇಲ್ ಖಾತೆ', 'Email Account')}</span>
                 </button>
-              </form>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMethodTab('phone');
+                    setErrorMsg('');
+                    setSetupGuide(null);
+                  }}
+                  className={`py-1.5 px-2 rounded-lg font-bold text-[11px] inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer ${
+                    authMethodTab === 'phone'
+                      ? 'bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-300 shadow-xs border border-slate-200 dark:border-slate-700'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Phone className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isBoth ? 'ಮೊಬೈಲ್ / SMS OTP' : t('ಮೊಬೈಲ್ OTP', 'Mobile SMS OTP')}</span>
+                </button>
+              </div>
+
+              {authMethodTab === 'email' ? (
+                /* Email & Password Form (Sign In / Create Account) */
+                <form onSubmit={handleEmailAuthSubmit} className="space-y-2.5">
+                  <div className="flex items-center justify-between text-[11px] px-0.5">
+                    <span className="font-semibold text-slate-500 dark:text-slate-400">
+                      {emailMode === 'signin'
+                        ? t('ನಿಮ್ಮ ಇಮೇಲ್ ಖಾತೆಗೆ ಲಾಗಿನ್ ಆಗಿ', 'Sign in to your email account')
+                        : t('ಹೊಸ ಇಮೇಲ್ ಖಾತೆ ರಚಿಸಿ', 'Register a new email account')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmailMode((m) => (m === 'signin' ? 'register' : 'signin'));
+                        setErrorMsg('');
+                        setSuccessNotice('');
+                      }}
+                      className="font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer whitespace-nowrap"
+                    >
+                      {emailMode === 'signin'
+                        ? isBoth
+                          ? 'ಹೊಸ ಖಾತೆ / Register'
+                          : t('ಹೊಸ ಖಾತೆ ರಚಿಸಿ', 'Create Account')
+                        : isBoth
+                        ? 'ಲಾಗಿನ್ / Sign In'
+                        : t('ಈಗಾಗಲೇ ಖಾತೆ ಇದೆ?', 'Sign In Instead')}
+                    </button>
+                  </div>
+
+                  {emailMode === 'register' && (
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        {isBoth ? 'ಪೂರ್ಣ ಹೆಸರು / Full Name' : t('ಪೂರ್ಣ ಹೆಸರು (ಐಚ್ಛಿಕ)', 'Full Name (Optional)')}
+                      </label>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          value={fullNameInput}
+                          onChange={(e) => setFullNameInput(e.target.value)}
+                          placeholder={t('ಉದಾ: ರಮೇಶ್ ಕುಮಾರ್', 'e.g. Ramesh Kumar')}
+                          className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                        />
+                        <User className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      {isBoth ? 'ಇಮೇಲ್ ವಿಳಾಸ / Email Address' : t('ಇಮೇಲ್ ವಿಳಾಸ', 'Email Address')} *
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="email"
+                        autoComplete="email"
+                        value={emailInput}
+                        onChange={(e) => setEmailInput(e.target.value)}
+                        placeholder="name@example.com"
+                        className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                        required
+                      />
+                      <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                        {isBoth ? 'ಪಾಸ್‌ವರ್ಡ್ / Password' : t('ಪಾಸ್‌ವರ್ಡ್', 'Password')} *
+                      </label>
+                      {emailMode === 'signin' && (
+                        <button
+                          type="button"
+                          onClick={handleForgotPassword}
+                          disabled={isSendingReset}
+                          className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer disabled:opacity-50"
+                        >
+                          {isSendingReset
+                            ? t('ಕಳುಹಿಸಲಾಗುತ್ತಿದೆ...', 'Sending...')
+                            : t('ಪಾಸ್‌ವರ್ಡ್ ಮರೆತಿದ್ದೀರಾ?', 'Forgot Password?')}
+                        </button>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete={emailMode === 'signin' ? 'current-password' : 'new-password'}
+                        value={passwordInput}
+                        onChange={(e) => setPasswordInput(e.target.value)}
+                        placeholder={emailMode === 'register' ? t('ಕನಿಷ್ಠ 6 ಅಕ್ಷರಗಳು', 'Min 6 characters') : '••••••••'}
+                        className="w-full pl-8 pr-9 py-1.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                        required
+                      />
+                      <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      >
+                        {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <label className="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 cursor-pointer select-none">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={rememberMe}
+                        onChange={(e) => setRememberMe(e.target.checked)}
+                        className="w-3.5 h-3.5 text-emerald-600 rounded border-slate-300 shrink-0"
+                      />
+                      <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 truncate">
+                        {isBoth
+                          ? 'ಲಾಗಿನ್ ಉಳಿಸಿ / Save email in web'
+                          : t('ವೆಬ್‌ನಲ್ಲಿ ಇಮೇಲ್ ಉಳಿಸಿ', 'Keep email saved in web')}
+                      </span>
+                    </div>
+                    <Save className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  </label>
+
+                  <button
+                    type="submit"
+                    disabled={isEmailSubmitting}
+                    className="w-full bg-emerald-700 hover:bg-emerald-800 text-white py-2 px-3 rounded-xl font-bold text-xs whitespace-nowrap transition cursor-pointer flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-60"
+                  >
+                    {isEmailSubmitting ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        <span>
+                          {emailMode === 'signin'
+                            ? t('ಲಾಗಿನ್ ಆಗುತ್ತಿದೆ...', 'Signing in...')
+                            : t('ಖಾತೆ ರಚಿಸಲಾಗುತ್ತಿದೆ...', 'Creating account...')}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Mail className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {emailMode === 'signin'
+                            ? isBoth
+                              ? 'ಇಮೇಲ್ ಲಾಗಿನ್ / Sign In with Email'
+                              : t('ಇಮೇಲ್ ಮೂಲಕ ಲಾಗಿನ್ ಆಗಿ', 'Sign In with Email')
+                            : isBoth
+                            ? 'ಖಾತೆ ರಚಿಸಿ / Create Account'
+                            : t('ಹೊಸ ಖಾತೆ ರಚಿಸಿ ಲಾಗಿನ್ ಆಗಿ', 'Create Account & Sign In')}
+                        </span>
+                        <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                      </>
+                    )}
+                  </button>
+                </form>
+              ) : (
+                /* Compact Mobile SMS OTP Form */
+                <form onSubmit={handleSendMobileOtp} className="space-y-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      {isBoth
+                        ? 'ಮೊಬೈಲ್ ಸಂಖ್ಯೆ / Mobile Number (SMS OTP)'
+                        : t('ಮೊಬೈಲ್ ಸಂಖ್ಯೆ (SMS OTP)', 'Mobile Number (SMS OTP)')}{' '}
+                      *
+                    </label>
+                    <div className="relative">
+                      <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-500 dark:text-slate-400 font-semibold text-xs pointer-events-none">
+                        +91
+                      </span>
+                      <input
+                        type="tel"
+                        maxLength={10}
+                        value={phoneNumber}
+                        onChange={(e) => setPhoneNumber(e.target.value.replace(/\D/g, ''))}
+                        placeholder="98XXXXXXXX"
+                        className="w-full pl-11 pr-8 py-1.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-mono text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                        required
+                      />
+                      <Phone className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-2.5" />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      {isBoth
+                        ? 'ಬಳಕೆದಾರರ ಐಡಿ / User ID (Optional)'
+                        : t('ಬಳಕೆದಾರರ ಐಡಿ (ಐಚ್ಛಿಕ)', 'Display / User ID (Optional)')}
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="text"
+                        value={userId}
+                        onChange={(e) => setUserId(e.target.value)}
+                        placeholder={isBoth ? 'e.g. citizen_nandi' : t('ಉದಾ: ramesh_nandi', 'e.g. citizen_nandi')}
+                        className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      />
+                      <User className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                    </div>
+                  </div>
+
+                  <label className="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 cursor-pointer select-none">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={rememberMe}
+                        onChange={(e) => setRememberMe(e.target.checked)}
+                        className="w-3.5 h-3.5 text-emerald-600 rounded border-slate-300 shrink-0"
+                      />
+                      <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 truncate">
+                        {isBoth
+                          ? 'ಲಾಗಿನ್ ಉಳಿಸಿ / Save login in web'
+                          : t('ವೆಬ್‌ನಲ್ಲಿ ಲಾಗಿನ್ ಉಳಿಸಿ', 'Keep login saved in web')}
+                      </span>
+                    </div>
+                    <Save className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  </label>
+
+                  <button
+                    type="submit"
+                    disabled={isSendingOtp}
+                    className="w-full bg-emerald-700 hover:bg-emerald-800 text-white py-2 px-3 rounded-xl font-bold text-xs whitespace-nowrap transition cursor-pointer flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-60"
+                  >
+                    {isSendingOtp ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        <span>{isBoth ? 'ಕಳುಹಿಸಲಾಗುತ್ತಿದೆ... / Sending...' : t('SMS ಕಳುಹಿಸಲಾಗುತ್ತಿದೆ...', 'Sending SMS OTP...')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>{isBoth ? 'OTP ಕಳುಹಿಸಿ / Send OTP' : t('ಮೊಬೈಲ್‌ಗೆ OTP ಕಳುಹಿಸಿ', 'Send OTP to Mobile')}</span>
+                        <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                      </>
+                    )}
+                  </button>
+                </form>
+              )}
             </>
           ) : (
             /* Step 2: Verify OTP sent to Mobile Phone (NO OTP displayed on Web) */

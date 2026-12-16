@@ -6,6 +6,11 @@ import {
   signInWithRedirect,
   getRedirectResult,
   signInWithPhoneNumber,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  sendEmailVerification,
+  updateProfile,
   RecaptchaVerifier,
   ConfirmationResult,
   setPersistence,
@@ -105,11 +110,21 @@ export function handleFirestoreError(
 
 const ADMIN_EMAIL = 'deekshithv50@gmail.com';
 
+function detectAuthProvider(fbUser: FirebaseUser): 'google' | 'email' | 'phone_otp' {
+  if (fbUser.providerData.some((p) => p.providerId === 'google.com')) {
+    return 'google';
+  }
+  if (fbUser.providerData.some((p) => p.providerId === 'password') || Boolean(fbUser.email)) {
+    return 'email';
+  }
+  return 'phone_otp';
+}
+
 export function mapFirebaseUserToSession(
   fbUser: FirebaseUser,
   preferredRole?: 'citizen' | 'official_pdo'
 ): UserSession {
-  const isGoogle = fbUser.providerData.some((p) => p.providerId === 'google.com');
+  const authProvider = detectAuthProvider(fbUser);
   const isAdminEmail =
     Boolean(fbUser.emailVerified) &&
     fbUser.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
@@ -138,7 +153,7 @@ export function mapFirebaseUserToSession(
       (role === 'official_pdo' ? 'PDO Officer' : fbUser.email || `+91 ${rawPhone}`),
     email: fbUser.email || undefined,
     avatarUrl: fbUser.photoURL || undefined,
-    authProvider: isGoogle ? 'google' : 'phone_otp',
+    authProvider,
     verifiedAt: new Date().toISOString(),
   };
 }
@@ -148,8 +163,10 @@ export async function syncUserProfileToFirestore(
   fbUser: FirebaseUser,
   role: 'citizen' | 'official_pdo'
 ): Promise<void> {
-  const isGoogle = fbUser.providerData.some((p) => p.providerId === 'google.com');
-  const authProvider = isGoogle ? 'google' : 'phone_otp';
+  if (!fbUser.emailVerified && !fbUser.phoneNumber) {
+    return;
+  }
+  const authProvider = detectAuthProvider(fbUser);
   const publicPath = `users/${fbUser.uid}`;
   const privatePath = `users/${fbUser.uid}/private/info`;
 
@@ -259,6 +276,58 @@ export async function checkGoogleRedirectResult(): Promise<UserSession | null> {
     console.warn('[Firebase Auth] Redirect result check warning:', err);
     return null;
   }
+}
+
+// Real Email & Password Sign-In via Firebase Auth
+export async function signInWithEmailAccount(
+  email: string,
+  password: string,
+  preferredRole: 'citizen' | 'official_pdo' = 'citizen'
+): Promise<{ session: UserSession; emailVerified: boolean }> {
+  const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+  const session = mapFirebaseUserToSession(cred.user, preferredRole);
+  if (cred.user.emailVerified) {
+    syncUserProfileToFirestore(
+      cred.user,
+      session.role === 'official_pdo' ? 'official_pdo' : 'citizen'
+    ).catch((err) => console.warn('[Firestore] Email profile sync warning:', err));
+  }
+  return { session, emailVerified: cred.user.emailVerified };
+}
+
+// Create a New Citizen/User Account with Email & Password + Send Verification Email
+export async function registerWithEmailAccount(
+  email: string,
+  password: string,
+  displayName?: string,
+  preferredRole: 'citizen' | 'official_pdo' = 'citizen'
+): Promise<{ session: UserSession; verificationEmailSent: boolean }> {
+  const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  const cleanName = displayName?.trim().slice(0, 100);
+  if (cleanName) {
+    try {
+      await updateProfile(cred.user, { displayName: cleanName });
+    } catch (err) {
+      console.warn('[Firebase Auth] Display name update warning:', err);
+    }
+  }
+  let verificationEmailSent = false;
+  try {
+    await sendEmailVerification(cred.user);
+    verificationEmailSent = true;
+  } catch (err) {
+    console.warn('[Firebase Auth] Verification email warning:', err);
+  }
+  const session = mapFirebaseUserToSession(cred.user, preferredRole);
+  if (cleanName) {
+    session.displayName = cleanName;
+  }
+  return { session, verificationEmailSent };
+}
+
+// Send Password Reset Email via Firebase Auth
+export async function resetEmailAccountPassword(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim());
 }
 
 // Manage invisible reCAPTCHA instance for real Mobile SMS OTP
